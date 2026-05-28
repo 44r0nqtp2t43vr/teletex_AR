@@ -83,7 +83,14 @@ public class HapticsManager : MonoBehaviour
             return;
         }
 
-        ble.WriteString(command);
+        if (ble != null)
+        {
+            ble.WriteString(command);
+        }
+        else
+        {
+            Debug.Log("[ArHand][HAPTICS] Simulated send only: " + command);
+        }
         SetStatus("Sent: " + command);
     }
 
