@@ -1,4 +1,4 @@
-using Mediapipe.Unity.Sample.HandLandmarkDetection;
+﻿using Mediapipe.Unity.Sample.HandLandmarkDetection;
 using System.Collections;
 using System.IO;
 using UnityEngine;
@@ -36,18 +36,16 @@ public class HapticInteractionController : MonoBehaviour
         StartCoroutine(MasterInteractionLoop());
 
         logFilePath = Application.persistentDataPath + "/HapticLog_" + System.DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".csv";
-        File.WriteAllText(logFilePath, "Time,FingerA_Top,FingerA_Bottom,FingerB_Top,FingerB_Bottom\n");
+        File.WriteAllText(logFilePath, "Time,IndexLeft,IndexRight,MiddleLeft,MiddleRight\n");
     }
 
     private IEnumerator MasterInteractionLoop()
     {
         while (true)
         {
-            // 1. Wait until a texture is downloaded
             yield return new WaitUntil(() => TextilePreviewManager.Instance != null &&
                                              TextilePreviewManager.Instance.GetCurrentBinaryTexture() != null);
 
-            // 2. Initialization Reset � start at center of fabric, not corner
             pathTimer = 0f;
             currentUV = new Vector2(0.5f, 0.5f);
 
@@ -56,17 +54,20 @@ public class HapticInteractionController : MonoBehaviour
 
             Texture2D activeTex = TextilePreviewManager.Instance.GetCurrentBinaryTexture();
 
-            // 3. Main Loop
             while (TextilePreviewManager.Instance.GetCurrentBinaryTexture() == activeTex)
             {
-                // Try real finger tracking first, fall back to auto-path
-                // so haptics don't go silent when hand leaves fabric
                 bool fingerTracked = UpdateFingerPath();
-                if (!fingerTracked)
-                    UpdateAutoPath();
 
-                UpdatePointerVisuals();
-                SampleAndSend(activeTex);
+                if (fingerTracked)
+                {
+                    UpdatePointerVisuals();
+                    SampleAndSend(activeTex);
+                }
+                else
+                {
+                    if (HapticsManager.Instance != null)
+                        HapticsManager.Instance.AllOff();
+                }
                 yield return new WaitForSeconds(updateInterval);
             }
 
@@ -74,10 +75,6 @@ public class HapticInteractionController : MonoBehaviour
         }
     }
 
-    /// <summary>
-    /// Updates currentUV from real finger positions via mesh raycast.
-    /// Returns true if at least one finger is hitting the fabric.
-    /// </summary>
     private bool UpdateFingerPath()
     {
         if (touchDetector == null) return false;
@@ -88,8 +85,6 @@ public class HapticInteractionController : MonoBehaviour
         if (indexHit && middleHit)
         {
             currentUV = touchDetector.IndexUV;
-
-            // Use both X and Y axes for more accurate finger spacing
             float spacingX = Mathf.Abs(touchDetector.MiddleUV.x - touchDetector.IndexUV.x);
             float spacingY = Mathf.Abs(touchDetector.MiddleUV.y - touchDetector.IndexUV.y);
             fingerSpacing = Mathf.Clamp(Mathf.Max(spacingX, spacingY), 0.05f, 0.3f);
@@ -109,17 +104,11 @@ public class HapticInteractionController : MonoBehaviour
         return false;
     }
 
-    /// <summary>
-    /// Fallback circular auto-scan path used when no finger is detected on fabric.
-    /// Keeps haptics active so device doesn't go silent.
-    /// </summary>
     private void UpdateAutoPath()
     {
         pathTimer += Time.deltaTime * scanSpeed;
-
         float xRaw = 0.5f + Mathf.Cos(pathTimer) * 0.35f;
         float yRaw = 0.5f + Mathf.Sin(pathTimer) * 0.35f;
-
         currentUV.x = Mathf.Clamp(xRaw, 0f, 1f - fingerSpacing);
         currentUV.y = Mathf.Clamp(yRaw, 0f, 1f);
     }
@@ -143,8 +132,6 @@ public class HapticInteractionController : MonoBehaviour
 
     private void SampleAndSend(Texture2D tex)
     {
-        // Use real hit UV if finger is on fabric, otherwise fall back to
-        // currentUV from auto-path so haptics never send silent zeros
         Vector2 uvA = touchDetector != null && touchDetector.IndexFingerHit
             ? touchDetector.IndexUV
             : currentUV;
@@ -153,37 +140,60 @@ public class HapticInteractionController : MonoBehaviour
             ? touchDetector.MiddleUV
             : new Vector2(currentUV.x + fingerSpacing, currentUV.y);
 
-        int a0 = GetBrightness(tex, uvA, true);
-        int a1 = GetBrightness(tex, uvA, false);
-        int b0 = GetBrightness(tex, uvB, true);
-        int b1 = GetBrightness(tex, uvB, false);
+        // Sample LEFT and RIGHT patches horizontally for each finger
+        // leftOf=true  → samples left side of fingertip UV (lower X)
+        // leftOf=false → samples right side of fingertip UV (higher X)
+        int indexLeft = GetBrightness(tex, uvA, leftOf: true);   // index LEFT patch
+        int indexRight = GetBrightness(tex, uvA, leftOf: false);  // index RIGHT patch
+        int middleLeft = GetBrightness(tex, uvB, leftOf: true);  // middle LEFT patch
+        int middleRight = GetBrightness(tex, uvB, leftOf: false); // middle RIGHT patch
 
         if (HapticsManager.Instance != null)
-            HapticsManager.Instance.SendCells(a0, a1, b0, b1);
+        {
+            // Physical wiring confirmed by hardware test:
+            // l0 → index RIGHT, l1 → index LEFT
+            // r0 → middle LEFT, r1 → middle RIGHT
+            // So: SendCells(indexRight, indexLeft, middleLeft, middleRight)
+            HapticsManager.Instance.SendCells(indexRight, indexLeft, middleLeft, middleRight);
+            Debug.Log($"[ARHand][Haptics] IndexLeft:{indexLeft} IndexRight:{indexRight} MiddleLeft:{middleLeft} MiddleRight:{middleRight}");
+        }
 
         if (isLogging)
         {
-            Debug.Log($"[ARHand][Haptics] IndexUV:{uvA} MiddleUV:{uvB} A0:{a0} A1:{a1} B0:{b0} B1:{b1}");
-            string logLine = $"{Time.time},{a0},{a1},{b0},{b1}\n";
+            string logLine = $"{Time.time},{indexLeft},{indexRight},{middleLeft},{middleRight}\n";
             File.AppendAllText(logFilePath, logLine);
         }
     }
 
-    private int GetBrightness(Texture2D tex, Vector2 uv, bool topHalf)
+    /// <summary>
+    /// Samples a 24x24 patch LEFT or RIGHT of the UV center point.
+    /// leftOf=true  → samples to the left  (lower X) of finger UV
+    /// leftOf=false → samples to the right (higher X) of finger UV
+    /// </summary>
+    private int GetBrightness(Texture2D tex, Vector2 uv, bool leftOf)
     {
-        int px = Mathf.FloorToInt(uv.x * tex.width);
-        int py = Mathf.FloorToInt(uv.y * tex.height);
+        int px = Mathf.Clamp(Mathf.FloorToInt(uv.x * tex.width), 0, tex.width - 1);
+        int py = Mathf.Clamp(Mathf.FloorToInt(uv.y * tex.height), 0, tex.height - 1);
 
         int halfPatch = patchSize / 2;
-        int startX = Mathf.Clamp(px - halfPatch, 0, tex.width - patchSize);
-        int startY = topHalf ? py : py - patchSize;
-        startY = Mathf.Clamp(startY, 0, tex.height - patchSize);
+
+        // Offset horizontally — left or right of the fingertip UV
+        int centerX = leftOf ? px - halfPatch : px + halfPatch;
+        int startX = Mathf.Clamp(centerX - halfPatch, 0, tex.width - patchSize);
+
+        // Y stays centered on the fingertip
+        int startY = Mathf.Clamp(py - halfPatch, 0, tex.height - patchSize);
 
         Color[] pixels = tex.GetPixels(startX, startY, patchSize, patchSize);
+
         float sum = 0;
         for (int i = 0; i < pixels.Length; i++)
             sum += (pixels[i].r + pixels[i].g + pixels[i].b) / 3f;
 
-        return Mathf.RoundToInt((sum / pixels.Length) * 255f);
+        int brightness = Mathf.RoundToInt((sum / pixels.Length) * 255f);
+
+        Debug.Log($"[CALIBRATION][GetBrightness] uv:{uv} px:{px} py:{py} leftOf:{leftOf} startX:{startX} startY:{startY} brightness:{brightness}");
+
+        return brightness;
     }
 }

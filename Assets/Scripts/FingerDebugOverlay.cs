@@ -1,4 +1,4 @@
-using UnityEngine;
+﻿using UnityEngine;
 using UnityEngine.UI;
 
 public class FingerDebugOverlay : MonoBehaviour
@@ -7,18 +7,28 @@ public class FingerDebugOverlay : MonoBehaviour
     [SerializeField] private FingerFabricTouchDetector touchDetector;
     [SerializeField] private Camera arCamera;
 
-    [Header("Debug Dot Settings")]
-    [SerializeField] private Color indexColor = Color.red;
-    [SerializeField] private Color middleColor = Color.blue;
-    [SerializeField] private float dotSize = 40f;
+    [Header("Finger Sprites — assign your PNGs here")]
+    [SerializeField] private Sprite indexSprite;
+    [SerializeField] private Sprite middleSprite;
 
-    private RectTransform _indexDot;
-    private RectTransform _middleDot;
+    [Header("Index Finger Size")]
+    [SerializeField] private float indexWidth = 60f;
+    [SerializeField] private float indexHeight = 200f;
+
+    [Header("Middle Finger Size")]
+    [SerializeField] private float middleWidth = 60f;
+    [SerializeField] private float middleHeight = 200f;
+
+    [Header("Tint (white = show PNG as-is)")]
+    [SerializeField] private Color indexTint = Color.white;
+    [SerializeField] private Color middleTint = Color.white;
+
+    [Header("Rotation Tuning — adjust until PNG aligns with finger")]
+    [SerializeField] private float angleOffset = 180f;
+
     private Canvas _canvas;
-
-    // Performance: cache renderers instead of calling GetComponentsInChildren every frame
-    private Renderer[] _cachedRenderers;
-    private GameObject _lastModel;
+    private RectTransform _indexMarker;
+    private RectTransform _middleMarker;
 
     private void Awake()
     {
@@ -26,24 +36,33 @@ public class FingerDebugOverlay : MonoBehaviour
         if (touchDetector == null) touchDetector = FindObjectOfType<FingerFabricTouchDetector>();
 
         _canvas = GetComponent<Canvas>();
-        _indexDot = CreateDot("IndexDot", indexColor);
-        _middleDot = CreateDot("MiddleDot", middleColor);
 
-        Debug.Log($"[ARHand][DebugOverlay] Awake. Camera:{(arCamera != null ? arCamera.name : "NULL")}, TouchDetector:{(touchDetector != null ? "Found" : "NULL")}");
+        _indexMarker = CreateMarker("IndexMarker", indexSprite, indexTint, indexWidth, indexHeight);
+        _middleMarker = CreateMarker("MiddleMarker", middleSprite, middleTint, middleWidth, middleHeight);
+
+        Debug.Log("[ARHand][DebugOverlay] Awake — PNG markers ready.");
     }
 
-    private RectTransform CreateDot(string name, Color color)
+    private RectTransform CreateMarker(string name, Sprite sprite, Color tint, float w, float h)
     {
         var go = new GameObject(name);
         go.transform.SetParent(transform, false);
 
         var img = go.AddComponent<Image>();
-        img.color = color;
+        img.color = tint;
+        img.preserveAspect = false;
+
+        if (sprite != null)
+            img.sprite = sprite;
+        else
+            Debug.LogWarning($"[ARHand][DebugOverlay] No sprite assigned for {name}.");
 
         var rt = go.GetComponent<RectTransform>();
-        rt.sizeDelta = new Vector2(dotSize, dotSize);
+        rt.sizeDelta = new Vector2(w, h);
         rt.anchorMin = rt.anchorMax = Vector2.zero;
-        rt.pivot = new Vector2(0.5f, 0.5f);
+
+        // Pivot at top-center so rotation pivots around the fingertip
+        rt.pivot = new Vector2(0.5f, 0f);
 
         go.SetActive(false);
         return rt;
@@ -53,54 +72,55 @@ public class FingerDebugOverlay : MonoBehaviour
     {
         if (touchDetector == null) return;
 
-        // Performance: only refresh renderer cache when model changes
         var model = TextilePreviewManager.Instance?.GetCurrentModel();
         if (model == null)
         {
-            _indexDot.gameObject.SetActive(false);
-            _middleDot.gameObject.SetActive(false);
-            Debug.Log("[ARHand][DebugOverlay] Current model is NULL");
+            _indexMarker?.gameObject.SetActive(false);
+            _middleMarker?.gameObject.SetActive(false);
             return;
         }
 
-        if (model != _lastModel)
-        {
-            _cachedRenderers = model.GetComponentsInChildren<Renderer>();
-            _lastModel = model;
-            Debug.Log($"[ARHand][DebugOverlay] Model: {model.name}, renderers: {_cachedRenderers.Length}, IndexHit:{touchDetector.IndexFingerHit}, MiddleHit:{touchDetector.MiddleFingerHit}, IndexScreen:{touchDetector.IndexScreen}, MiddleScreen:{touchDetector.MiddleScreen}");
-        }
-
-        Debug.Log($"[ARHand][DebugOverlay] Model: {model.name}, renderers: {_cachedRenderers?.Length ?? 0}, IndexHit:{touchDetector.IndexFingerHit}, MiddleHit:{touchDetector.MiddleFingerHit}, IndexScreen:{touchDetector.IndexScreen}, MiddleScreen:{touchDetector.MiddleScreen}");
-
-        // FIX 1: Use raycast hit screen position instead of UV-to-rect conversion
-        // IndexHitScreen and MiddleHitScreen are the exact screen positions where
-        // the ray hit the mesh � perfectly aligned with actual finger position
-
+        // --- Index finger ---
         if (touchDetector.IndexFingerHit)
         {
-            _indexDot.gameObject.SetActive(true);
-            _indexDot.anchoredPosition = ScreenToCanvasPos(touchDetector.IndexHitScreen);
+            _indexMarker.gameObject.SetActive(true);
+            Vector2 tipPos = ScreenToCanvasPos(touchDetector.IndexHitScreen);
+            Vector2 knucklePos = ScreenToCanvasPos(touchDetector.IndexKnuckle1Screen);
+            Debug.Log($"[ARHand][OverlayAngle] tip:{tipPos} knuckle:{knucklePos} angle:{GetAngle(tipPos, knucklePos):F1}");
+            _indexMarker.anchoredPosition = tipPos;
+            _indexMarker.localEulerAngles = new Vector3(0, 0, GetAngle(tipPos, knucklePos));
         }
         else
         {
-            _indexDot.gameObject.SetActive(false);
+            _indexMarker.gameObject.SetActive(false);
         }
 
+        // --- Middle finger ---
         if (touchDetector.MiddleFingerHit)
         {
-            _middleDot.gameObject.SetActive(true);
-            _middleDot.anchoredPosition = ScreenToCanvasPos(touchDetector.MiddleHitScreen);
+            _middleMarker.gameObject.SetActive(true);
+            Vector2 tipPos = ScreenToCanvasPos(touchDetector.MiddleHitScreen);
+            Vector2 knucklePos = ScreenToCanvasPos(touchDetector.MiddleKnuckle1Screen);
+
+            _middleMarker.anchoredPosition = tipPos;
+            _middleMarker.localEulerAngles = new Vector3(0, 0, GetAngle(tipPos, knucklePos));
         }
         else
         {
-            _middleDot.gameObject.SetActive(false);
+            _middleMarker.gameObject.SetActive(false);
         }
     }
 
     /// <summary>
-    /// Converts Unity screen position (pixels, bottom-left origin)
-    /// to canvas anchoredPosition accounting for canvas scaler.
+    /// Returns angle from tip toward knuckle.
+    /// Adjust angleOffset in Inspector until PNG aligns — no rebuild needed.
     /// </summary>
+    private float GetAngle(Vector2 tip, Vector2 knuckle)
+    {
+        Vector2 dir = knuckle - tip;
+        return (Mathf.Atan2(dir.x, dir.y) * Mathf.Rad2Deg * -1f) + angleOffset;
+    }
+
     private Vector2 ScreenToCanvasPos(Vector2 screenPos)
     {
         Vector2 canvasSize = ((RectTransform)_canvas.transform).sizeDelta;

@@ -10,6 +10,7 @@ public class FingerFabricTouchDetector : MonoBehaviour
     [Header("Debug")]
     [SerializeField] private bool debugLogs = true;
 
+    // Fingertip hit data
     public bool IndexFingerHit { get; private set; }
     public bool MiddleFingerHit { get; private set; }
     public Vector2 IndexUV { get; private set; }
@@ -18,14 +19,24 @@ public class FingerFabricTouchDetector : MonoBehaviour
     public Vector2 MiddleScreen { get; private set; }
     public Vector2 IndexHitScreen { get; private set; }
     public Vector2 MiddleHitScreen { get; private set; }
+    public int CurrentIndexActuator { get; private set; } = -1;
+    public int CurrentMiddleActuator { get; private set; } = -1;
+    // Knuckle screen positions for overlay rotation
+    public Vector2 IndexKnuckle1Screen { get; private set; }  // landmark 7 — first knuckle
+    public Vector2 IndexKnuckle2Screen { get; private set; }  // landmark 6 — second knuckle
+    public Vector2 MiddleKnuckle1Screen { get; private set; } // landmark 11
+    public Vector2 MiddleKnuckle2Screen { get; private set; } // landmark 10
 
     private const int INDEX_TIP = 8;
+    private const int INDEX_DIP = 7;  // first knuckle from tip
+    private const int INDEX_PIP = 6;  // second knuckle
     private const int MIDDLE_TIP = 12;
+    private const int MIDDLE_DIP = 11;
+    private const int MIDDLE_PIP = 10;
 
     private HandLandmarkerResult _latestResult;
     private readonly object _resultLock = new object();
 
-    // Performance: cache renderers, only refresh when model changes
     private Renderer[] _fabricRenderers;
     private GameObject _lastTrackedModel;
 
@@ -54,11 +65,13 @@ public class FingerFabricTouchDetector : MonoBehaviour
         IndexFingerHit = false;
         MiddleFingerHit = false;
 
+        CurrentIndexActuator = -1;
+        CurrentMiddleActuator = -1;
+
         _logTimer += Time.deltaTime;
         bool canLog = debugLogs && _logTimer >= LOG_INTERVAL;
         if (canLog) _logTimer = 0f;
 
-        // --- 1. Check model ---
         var model = TextilePreviewManager.Instance?.GetCurrentModel();
         if (model == null)
         {
@@ -71,7 +84,6 @@ public class FingerFabricTouchDetector : MonoBehaviour
         }
         _hasLoggedNoModel = false;
 
-        // --- 2. Refresh renderer cache only when model changes ---
         if (model != _lastTrackedModel || _fabricRenderers == null || _fabricRenderers.Length == 0)
         {
             _fabricRenderers = model.GetComponentsInChildren<Renderer>(true);
@@ -81,7 +93,6 @@ public class FingerFabricTouchDetector : MonoBehaviour
 
         if (_fabricRenderers == null || _fabricRenderers.Length == 0) return;
 
-        // --- 3. Get landmarks — always use first detected hand ---
         HandLandmarkerResult result;
         lock (_resultLock)
         {
@@ -110,7 +121,13 @@ public class FingerFabricTouchDetector : MonoBehaviour
             return;
         }
 
-        // --- 4. Index fingertip ---
+        // --- Store knuckle screen positions for overlay rotation ---
+        IndexKnuckle1Screen = LandmarkToScreen(landmarks[INDEX_DIP]);
+        IndexKnuckle2Screen = LandmarkToScreen(landmarks[INDEX_PIP]);
+        MiddleKnuckle1Screen = LandmarkToScreen(landmarks[MIDDLE_DIP]);
+        MiddleKnuckle2Screen = LandmarkToScreen(landmarks[MIDDLE_PIP]);
+
+        // --- Index fingertip raycast ---
         Vector2 indexScreen = LandmarkToScreen(landmarks[INDEX_TIP]);
         IndexScreen = indexScreen;
 
@@ -120,11 +137,13 @@ public class FingerFabricTouchDetector : MonoBehaviour
             IndexFingerHit = true;
             IndexUV = indexHit.textureCoord;
             IndexHitScreen = arCamera.WorldToScreenPoint(indexHit.point);
+            CurrentIndexActuator = UVToActuator(IndexUV);
 
+            int indexActuator = UVToActuator(IndexUV);
             if (canLog)
             {
                 float errorPx = Vector2.Distance(IndexScreen, IndexHitScreen);
-                Debug.Log($"[ARHand][TouchDetector] INDEX HIT — screen:{indexScreen}, hitScreen:{IndexHitScreen}, errorPx:{errorPx:F1}, uv:{indexHit.textureCoord}, object:{indexHit.collider.name}");
+                Debug.Log($"[ARHand][TouchDetector] INDEX HIT — actuator:I{indexActuator}, screen:{indexScreen}, hitScreen:{IndexHitScreen}, errorPx:{errorPx:F1}, uv:{IndexUV}, object:{indexHit.collider.name}");
             }
         }
         else if (canLog)
@@ -132,7 +151,7 @@ public class FingerFabricTouchDetector : MonoBehaviour
             Debug.Log($"[ARHand][TouchDetector] Index finger at screen:{indexScreen} — no mesh hit.");
         }
 
-        // --- 5. Middle fingertip ---
+        // --- Middle fingertip raycast ---
         Vector2 middleScreen = LandmarkToScreen(landmarks[MIDDLE_TIP]);
         MiddleScreen = middleScreen;
 
@@ -142,17 +161,30 @@ public class FingerFabricTouchDetector : MonoBehaviour
             MiddleFingerHit = true;
             MiddleUV = middleHit.textureCoord;
             MiddleHitScreen = arCamera.WorldToScreenPoint(middleHit.point);
-
+            CurrentMiddleActuator = UVToActuator(MiddleUV);
+            int middleActuator = UVToActuator(MiddleUV);
             if (canLog)
             {
                 float errorPx = Vector2.Distance(MiddleScreen, MiddleHitScreen);
-                Debug.Log($"[ARHand][TouchDetector] MIDDLE HIT — screen:{middleScreen}, hitScreen:{MiddleHitScreen}, errorPx:{errorPx:F1}, uv:{middleHit.textureCoord}, object:{middleHit.collider.name}");
+                Debug.Log($"[ARHand][TouchDetector] MIDDLE HIT — actuator:M{middleActuator}, screen:{middleScreen}, hitScreen:{MiddleHitScreen}, errorPx:{errorPx:F1}, uv:{MiddleUV}, object:{middleHit.collider.name}");
             }
         }
         else if (canLog)
         {
             Debug.Log($"[ARHand][TouchDetector] Middle finger at screen:{middleScreen} — no mesh hit.");
         }
+    }
+    private int UVToActuator(Vector2 uv)
+    {
+        int col = uv.x < 0.5f ? 1 : 0;
+
+        int row = Mathf.Clamp(
+            Mathf.FloorToInt(uv.y * 4),
+            0,
+            3
+        );
+
+        return row * 2 + col;
     }
 
     private Vector2 LandmarkToScreen(NormalizedLandmark lm)
