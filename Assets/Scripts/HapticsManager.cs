@@ -1,5 +1,6 @@
 using UnityEngine;
 using TMPro;
+using System.Collections;
 
 public class HapticsManager : MonoBehaviour
 {
@@ -83,7 +84,14 @@ public class HapticsManager : MonoBehaviour
             return;
         }
 
-        ble.WriteString(command);
+        if (ble != null)
+        {
+            ble.WriteString(command);
+        }
+        else
+        {
+            Debug.Log("[ArHand][HAPTICS] Simulated send only: " + command);
+        }
         SetStatus("Sent: " + command);
     }
 
@@ -115,6 +123,35 @@ public class HapticsManager : MonoBehaviour
         {
             AllOff();
         }
+    }
+
+    public void RunHardwareTest()
+    {
+        StartCoroutine(HardwareTestSequence());
+    }
+
+    private IEnumerator HardwareTestSequence()
+    {
+        Debug.Log("[ARHand][Test] Starting hardware test sequence...");
+
+        Debug.Log("[ARHand][Test] Step 1 — Index LEFT (A0=255)");
+        SendCells(255, 0, 0, 0);
+        yield return new WaitForSeconds(3f);
+
+        Debug.Log("[ARHand][Test] Step 2 — Index RIGHT (A1=255)");
+        SendCells(0, 255, 0, 0);
+        yield return new WaitForSeconds(3f);
+
+        Debug.Log("[ARHand][Test] Step 3 — Middle LEFT (r0=255)");
+        SendCells(0, 0, 255, 0);
+        yield return new WaitForSeconds(3f);
+
+        Debug.Log("[ARHand][Test] Step 4 — Middle RIGHT (r1=255)");
+        SendCells(0, 0, 0, 255);
+        yield return new WaitForSeconds(3f);
+
+        Debug.Log("[ARHand][Test] All off — test complete.");
+        AllOff();
     }
 }
 

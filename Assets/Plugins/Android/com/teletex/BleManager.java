@@ -86,6 +86,11 @@ public class BleManager {
     }
 
     private final ScanCallback scanCallback = new ScanCallback() {
+
+    @Override
+public void onScanFailed(int errorCode) {
+    sendUnity("Scan failed: " + errorCode);
+}
         @Override
         public void onScanResult(int callbackType, ScanResult result) {
             BluetoothDevice device = result.getDevice();

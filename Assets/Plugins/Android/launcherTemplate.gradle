@@ -46,7 +46,14 @@ android {
             minifyEnabled **MINIFY_RELEASE**
             proguardFiles getDefaultProguardFile('proguard-android.txt')**SIGNCONFIG**
         }
-    }**PACKAGING_OPTIONS****PLAY_ASSET_PACKS****SPLITS**
+    }
+    packagingOptions {
+    pickFirst '**/libmediapipe_jni.so'
+    pickFirst '**/libopencv_java4.so'
+    jniLibs {
+        useLegacyPackaging true
+    }
+}**PACKAGING_OPTIONS****PLAY_ASSET_PACKS****SPLITS**
 **BUILT_APK_LOCATION**
     bundle {
         language {
